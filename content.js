@@ -824,6 +824,8 @@
     .stickybar { position: sticky; bottom: -24px; z-index: 4; border-radius: 8px 8px 0 0; box-shadow: 0 -4px 14px rgba(0, 0, 0, 0.12); } /* -24px: flush with the bottom edge, past main's bottom padding */
     .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
     .bar .grow { flex: 1; }
+    .bar .bartext { flex: 1 1 260px; min-width: 0; }
+    .bar .barbtns { display: flex; gap: 8px; flex: none; margin-left: auto; }
     .muted { color: var(--muted); }
     .mailask { position: absolute; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.35); }
     .mailbox { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; width: min(460px, 92%); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3); }
@@ -1631,9 +1633,8 @@
     let rows = [...names.values()].sort((a, b) => (b.key - a.key) || a.name.localeCompare(b.name));
     const isShort = (row) => row.per.some((r) => { if (!r) return false; const c = count(r); return c.target > 0 && c.assigned < c.target; });
     if (state.onlyShort) rows = rows.filter(isShort);
-    // A role with no target is only hidden if nobody is in it or has applied. While editing targets everything stays visible.
-    const inUse = (row) => row.per.some((r) => r && (r.admin || (r.counts && (r.counts.target > 0 || r.counts.applicants > 0))
-      || r.assigned.length > 0 || r.applicants.some((v) => !v.otherDay)));
+    // A role with a target of 0 (or none) is hidden unless someone is assigned to it. While editing targets everything stays visible.
+    const inUse = (row) => row.per.some((r) => r && (r.admin || (r.counts && r.counts.target > 0) || r.assigned.length > 0));
     const hiddenCount = state.hideZero && !state.targetEdit ? rows.filter((row) => !inUse(row)).length : 0;
     if (hiddenCount) rows = rows.filter(inUse);
 
@@ -3541,16 +3542,20 @@
       .map((r) => [r.name.toLowerCase(), { name: r.name, key: r.key }]))).values()]
       .sort((a, b) => (b.key - a.key) || a.name.localeCompare(b.name));
     const allRoleCount = names.length;
+    // "Hide roles with no target" hides roles whose target is 0 or not set, unless someone is assigned there or a change is
+    // staged there, so nobody already placed drops out of sight. Applicants alone don't keep a role visible.
     if (state.hideZero) {
       names = names.filter((n) => loaded.some((l) => {
         const r = roleIn(l, n.name);
-        return r && ((r.counts && r.counts.target > 0) || r.assigned.length > 0 || r.applicants.some((v) => !v.otherDay)
+        return r && ((r.counts && r.counts.target > 0) || r.assigned.length > 0
           || state.staged.some((x) => x.evId === l.ev.id && x.role === n.name));
       }));
     }
     if (!names.some((n) => n.name === state.staffRole)) state.staffRole = names.length ? names[0].name : '';
     const cur = state.staffRole;
-    const busy = state.staffApplying;
+    // Staging stays open while an apply is running: new changes wait for the next apply. Only the changes being
+    // sent right now (marked `sending`) can't be undone.
+    const applying = state.staffApplying;
     const stagedFor = (evId, role) => state.staged.filter((x) => !x.remove && x.evId === evId && x.role === role);
     const removalOf = (evId, role, peopleId) => state.staged.find((x) => x.remove && x.evId === evId && x.role === role && x.peopleId === peopleId);
     const sameRole = (a, b) => (a || '').toLowerCase() === (b || '').toLowerCase();
@@ -3673,7 +3678,7 @@
       const c = en.cells[i], col = cols[i];
       if (c.staged) {
         return [h('span', { class: 'inf', title: 'Staged, not saved yet' }, '+'),
-          h('button', { class: 'xbtn', title: 'Undo', disabled: busy, onclick: () => {
+          h('button', { class: 'xbtn', title: c.staged.sending ? 'Being saved to VMS now' : 'Undo', disabled: !!c.staged.sending, onclick: () => {
             state.staged.splice(state.staged.indexOf(c.staged), 1); state.staffConfirm = false; renderMain();
           } }, '×')];
       }
@@ -3685,7 +3690,7 @@
         !c.gone && !c.time ? h('span', { class: 'sub lo' }, 'No shift set') : null,
         !c.gone && odd ? h('span', { class: 'sub' + (col.set ? ' lo' : ''), title: col.set ? 'Differs from the shift time set for this role. The Shift times tab can change it.' : '' }, odd) : null,
         h('button', {
-          class: 'xbtn', disabled: busy, title: c.gone ? 'Keep in this role' : 'Remove from this role on ' + evShort(col.l.ev),
+          class: 'xbtn', disabled: !!(c.gone && c.gone.sending), title: c.gone ? (c.gone.sending ? 'Being removed in VMS now' : 'Keep in this role') : 'Remove from this role on ' + evShort(col.l.ev),
           onclick: () => {
             if (c.gone) state.staged.splice(state.staged.indexOf(c.gone), 1);
             else state.staged.push({ remove: true, evId: col.l.ev.id, role: cur, peopleId: c.v.PeopleID, name: fullName(c.v), notified: c.notified });
@@ -3706,7 +3711,7 @@
     };
     const openChip = (col, label) => (fillDay === col.l.ev.id
       ? h('div', { class: 'slot pick' }, 'Filling', h('span', { class: 'sp' }), h('button', { class: 'xbtn', title: 'Stop filling', onclick: stopFill }, '×'))
-      : h('button', { class: 'slot open', disabled: busy, title: 'Show the people who can fill ' + evShort(col.l.ev), onclick: () => startFill(col.l) }, label));
+      : h('button', { class: 'slot open', title: 'Show the people who can fill ' + evShort(col.l.ev), onclick: () => startFill(col.l) }, label));
 
     // Each day column keeps its width; with many events the table scrolls sideways instead of squeezing out the names.
     const personTable = () => h('div', { class: 'hscroll' }, h('table', { class: 'rt', style: 'min-width:' + (220 + cols.length * 170) + 'px' },
@@ -3746,7 +3751,7 @@
         cols.forEach((col, i) => {
           const en = singles[i][r];
           if (en) kids.push(h('div', { class: 'slot' + (en.cells[i].staged ? ' new' : '') }, nameCell(en), h('span', { class: 'sp' }), cellBits(en, i)));
-          else if (col.f && r < depth[i]) kids.push(r === singles[i].length ? openChip(col, 'Open') : h('button', { class: 'slot open', disabled: busy, onclick: () => startFill(col.l) }, 'Open'));
+          else if (col.f && r < depth[i]) kids.push(r === singles[i].length ? openChip(col, 'Open') : h('button', { class: 'slot open', onclick: () => startFill(col.l) }, 'Open'));
           else kids.push(h('div', {}));
         });
       }
@@ -3841,7 +3846,7 @@
     };
     const curCustom = withRole.some((l) => roleIn(l, cur).custom);
     const poolRows = shownPool.map(({ p, opts, kind, why, when }) => {
-      const can = (i) => !!opts[i] && p.cleared && !isStaged(p, withRole[i]) && !busy;
+      const can = (i) => !!opts[i] && p.cleared && !isStaged(p, withRole[i]);
       // "All" means the event days; a setup day is only ever assigned on its own.
       const all = withRole.map((l, i) => i).filter((i) => !!opts[i] && !withRole[i].ev.setup);
       const nDays = withRole.filter((l) => !l.ev.setup).length;
@@ -3911,20 +3916,28 @@
           h('div', { class: 'sub' }, records.map((x) => (x.scope === 'all' ? 'From all roles' : 'From this role') + ' on ' + evShort(x.raw.ev)).join(' · '))),
         h('div', {}, h('button', { disabled: state.hiding, onclick: () => unhidePerson(records, cur) }, 'Unhide'))))) : null;
 
-    const n = state.staged.length;
-    const adds = state.staged.filter((x) => !x.remove).length;
-    const told = state.staged.filter((x) => x.remove && x.notified).length;
+    const waiting = state.staged.filter((x) => !x.sending);
+    const n = waiting.length;
+    const adds = waiting.filter((x) => !x.remove).length;
+    const told = waiting.filter((x) => x.remove && x.notified).length;
     const summary = [adds ? plural(adds, 'assignment') : '', n - adds ? plural(n - adds, 'removal') : ''].filter(Boolean).join(' and ');
+    const sending = state.staged.length - n;
     // With changes staged, the bar stays at the bottom of the screen while the lists above it are longer than the page.
-    const footer = h('div', { class: 'card bar' + (n ? ' stickybar' : ''), style: 'margin-bottom:0' },
-      h('span', { class: 'muted grow' }, n ? 'Staged: ' + summary + ', kept in this browser until you apply or discard' : 'Nothing staged'),
+    // The text takes the free width and wraps there; the buttons stay together on the right.
+    const footer = applying ? h('div', { class: 'card bar stickybar', style: 'margin-bottom:0' },
+      h('span', { class: 'bartext' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), h('strong', {}, 'Saving ' + plural(sending, 'change') + ' to VMS\u2026'),
+        n ? ' ' + summary + ' staged since then will wait for the next apply.' : ' You can keep staging changes; they wait for the next apply.'),
+      h('span', { class: 'barbtns' }, h('button', { class: 'primary', disabled: true }, 'Applying\u2026')))
+      : h('div', { class: 'card bar' + (n ? ' stickybar' : ''), style: 'margin-bottom:0' },
       state.staffConfirm
-        ? [h('strong', {}, 'Apply ' + summary + ' to VMS? No email is sent.'
-            + (told ? ' VMS will not tell the ' + (told === 1 ? 'one person' : told + ' people') + ' already notified that they were removed.' : '')),
-          h('button', { class: 'primary', disabled: busy, onclick: applyStaged }, busy ? 'Applying…' : 'Yes, apply'),
-          h('button', { disabled: busy, onclick: () => { state.staffConfirm = false; renderMain(); } }, 'Cancel')]
+        ? h('span', { class: 'bartext' }, h('strong', {}, 'Apply ' + summary + ' to VMS?'), ' No email is sent.'
+            + (told ? ' VMS will not tell the ' + (told === 1 ? 'one person' : told + ' people') + ' already notified that they were removed.' : ''))
+        : h('span', { class: 'muted bartext' }, n ? 'Staged: ' + summary + ', kept in this browser until you apply or discard' : 'Nothing staged'),
+      h('span', { class: 'barbtns' }, state.staffConfirm
+        ? [h('button', { class: 'primary', onclick: applyStaged }, 'Yes, apply'),
+          h('button', { onclick: () => { state.staffConfirm = false; renderMain(); } }, 'Cancel')]
         : [h('button', { disabled: !n, onclick: () => { state.staged = []; state.restoreNote = ''; render(); } }, 'Discard'),
-          h('button', { class: 'primary', disabled: !n, onclick: () => { state.staffConfirm = true; renderMain(); } }, 'Apply ' + n + ' to VMS…')]);
+          h('button', { class: 'primary', disabled: !n, onclick: () => { state.staffConfirm = true; renderMain(); } }, 'Apply ' + n + ' to VMS…')]));
 
     return h('div', { class: 'board' },
       roleList,
@@ -3962,15 +3975,21 @@
   }
 
   async function applyStaged() {
-    state.staffApplying = true; renderMain();
+    if (state.staffApplying) return;
+    // Everything staged so far is this batch. Anything staged while it runs stays for the next apply.
+    const batch = state.staged.slice();
+    batch.forEach((x) => { x.sending = true; });
+    state.staffApplying = true; state.staffConfirm = false; renderMain();
     const failed = [];
     let ok = 0;
     const touched = new Map();
     const placedNow = new Set();
     // Removals go first so that someone being moved is free before they are placed again.
-    const ordered = [...state.staged.filter((x) => x.remove), ...state.staged.filter((x) => !x.remove)];
+    const ordered = [...batch.filter((x) => x.remove), ...batch.filter((x) => !x.remove)];
+    try {
     for (const x of ordered) {
       const item = state.loaded.find((l) => l.ev.id === x.evId);
+      if (!item) { failed.push(staffName(x.peopleId, x.name) + (x.remove ? ' from ' : ' as ') + x.role + ' (that event is no longer loaded)'); continue; }
       const role = roleIn(item, x.role);
       if (x.remove) {
         // Someone removed goes back into the applicant lists of every role they applied for, which is not known here.
@@ -4039,9 +4058,15 @@
       }
     }
     await reloadEvents(touched);
-    state.staged = []; state.staffApplying = false; state.staffConfirm = false;
-    state.staffResult = { ok, failed };
-    render();
+    } catch (e) {
+      failed.push('Stopped early: ' + (e && e.message || e));
+    } finally {
+      // However it ended, unlock the Staffing tab and keep what was staged meanwhile.
+      state.staged = state.staged.filter((x) => !batch.includes(x));
+      state.staffApplying = false; state.staffConfirm = false;
+      state.staffResult = { ok, failed };
+      render();
+    }
   }
 
   // ----- Notify tab -----
